@@ -1,87 +1,79 @@
-import json
-import scrapy
-from scrapy.crawler import CrawlerProcess
+from fastapi import FastAPI, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+from typing import List
+from fastapi.responses import RedirectResponse
+import models, schemas, crud
+from database import engine, get_db
+from fastapi import FastAPI, Depends, HTTPException, Query, status
+from fastapi.security import OAuth2PasswordRequestForm
+from auth import verify_password, create_access_token, create_refresh_token, get_current_user
 
-class JsonWriterPipeline:
-    def open_spider(self, spider):
-        self.quotes = []
-        self.authors_dict = {}
+models.Base.metadata.create_all(bind=engine)
 
-    def process_item(self, item, spider):
-        item_type = item.get('type')
-        
-        if item_type == 'quote':
-            self.quotes.append({
-                "tags": item.get('tags'),
-                "author": item.get('author'),
-                "quote": item.get('quote')
-            })
-            
-        elif item_type == 'author':
-            fullname = item.get('fullname')
-            if fullname not in self.authors_dict:
-                self.authors_dict[fullname] = {
-                    "fullname": fullname,
-                    "born_date": item.get('born_date'),
-                    "born_location": item.get('born_location'),
-                    "description": item.get('description')
-                }
-        return item
+app = FastAPI(title="Contacts API")
+@app.get("/", include_in_schema=False)
+def root():
+    return RedirectResponse(url="/docs")
 
-    def close_spider(self, spider):
-        with open('qoutes.json', 'w', encoding='utf-8') as f:
-            json.dump(self.quotes, f, ensure_ascii=False, indent=2)
-            
-        with open('authors.json', 'w', encoding='utf-8') as f:
-            json.dump(list(self.authors_dict.values()), f, ensure_ascii=False, indent=2)
+@app.post("/signup", response_model=schemas.UserResponse, status_code=status.HTTP_201_CREATED)
+def signup(user: schemas.UserCreate, db: Session = Depends(get_db)):
+    db_user = crud.get_user_by_email(db, email=user.email)
+    if db_user:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, 
+            detail="Користувач з таким email вже існує"
+        )
+    return crud.create_user(db=db, user=user)
 
-class QuotesSpider(scrapy.Spider):
-    name = "quotes_spider"
-    start_urls = ['http://quotes.toscrape.com']
+@app.post("/login", response_model=schemas.Token)
+def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    user = crud.get_user_by_email(db, email=form_data.username)
     
-    custom_settings = {
-        'ITEM_PIPELINES': {'__main__.JsonWriterPipeline': 1},
-        'LOG_LEVEL': 'INFO'
-    }
+    if not user or not verify_password(form_data.password, user.password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Невірний email або пароль",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    
+    access_token = create_access_token(data={"sub": user.email})
+    refresh_token = create_refresh_token(data={"sub": user.email})
+    
+    return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"}
 
-    def parse(self, response):
-        for quote_block in response.css('div.quote'):
-            tags = quote_block.css('div.tags a.tag::text').getall()
-            author = quote_block.css('small.author::text').get()
-            quote_text = quote_block.css('span.text::text').get()
+@app.post("/contacts/", response_model=schemas.ContactResponse, status_code=201)
+def create_contact(contact: schemas.ContactCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return crud.create_contact(db=db, contact=contact, user_id=current_user.id)
 
-            yield {
-                'type': 'quote',
-                'tags': tags,
-                'author': author,
-                'quote': quote_text
-            }
+@app.get("/contacts/", response_model=List[schemas.ContactResponse])
+def read_contacts(skip: int = 0, limit: int = 100, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return crud.get_contacts(db, user_id=current_user.id, skip=skip, limit=limit)
 
-            author_link = quote_block.css('span a::attr(href)').get()
-            if author_link:
-                yield response.follow(author_link, self.parse_author)
+@app.get("/contacts/search/", response_model=List[schemas.ContactResponse])
+def search_contacts(query: str = Query(..., description="Пошук за іменем, прізвищем або email"), db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return crud.search_contacts(db, query=query, user_id=current_user.id)
 
-        next_page = response.css('li.next a::attr(href)').get()
-        if next_page:
-            yield response.follow(next_page, self.parse)
+@app.get("/contacts/birthdays/", response_model=List[schemas.ContactResponse])
+def upcoming_birthdays(db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    return crud.get_upcoming_birthdays(db, user_id=current_user.id)
 
-    def parse_author(self, response):
-        fullname = response.css('h3.author-title::text').get().strip()
-        born_date = response.css('span.author-born-date::text').get().strip()
-        born_location = response.css('span.author-born-location::text').get().strip()
-        description = response.css('div.author-description::text').get().strip()
+@app.get("/contacts/{contact_id}", response_model=schemas.ContactResponse)
+def read_contact(contact_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    db_contact = crud.get_contact(db, contact_id=contact_id, user_id=current_user.id)
+    if db_contact is None:
+        raise HTTPException(status_code=404, detail="Контакт не знайдено")
+    return db_contact
 
-        yield {
-            'type': 'author',
-            'fullname': fullname,
-            'born_date': born_date,
-            'born_location': born_location,
-            'description': description
-        }
+@app.put("/contacts/{contact_id}", response_model=schemas.ContactResponse)
+def update_contact(contact_id: int, contact: schemas.ContactCreate, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    db_contact = crud.update_contact(db, contact_id, contact, user_id=current_user.id)
+    if db_contact is None:
+        raise HTTPException(status_code=404, detail="Контакт не знайдено")
+    return db_contact
 
-if __name__ == '__main__':
-    print("Починаємо скрапінг сайту http://quotes.toscrape.com...")
-    process = CrawlerProcess()
-    process.crawl(QuotesSpider)
-    process.start()
-    print("Скрапінг завершено! Файли qoutes.json та authors.json успішно створено.")
+@app.delete("/contacts/{contact_id}", response_model=schemas.ContactResponse)
+def delete_contact(contact_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
+    db_contact = crud.delete_contact(db, contact_id, user_id=current_user.id)
+    if db_contact is None:
+        raise HTTPException(status_code=404, detail="Контакт не знайдено")
+    return db_contact
