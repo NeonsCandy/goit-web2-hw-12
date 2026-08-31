@@ -10,7 +10,7 @@ def get_contact(db: Session, contact_id: int, user_id: int):
     return db.query(models.Contact).filter(models.Contact.id == contact_id, models.Contact.user_id == user_id).first()
 
 def create_contact(db: Session, contact: schemas.ContactCreate, user_id: int):
-    db_contact = models.Contact(**contact.model_dump(), user_id=user_id) # Додаємо user_id!
+    db_contact = models.Contact(**contact.model_dump(), user_id=user_id)
     db.add(db_contact)
     db.commit()
     db.refresh(db_contact)
@@ -34,7 +34,7 @@ def delete_contact(db: Session, contact_id: int, user_id: int):
 
 def search_contacts(db: Session, query: str, user_id: int):
     return db.query(models.Contact).filter(
-        models.Contact.user_id == user_id, # Фільтр власника
+        models.Contact.user_id == user_id, 
         (models.Contact.first_name.ilike(f"%{query}%")) |
         (models.Contact.last_name.ilike(f"%{query}%")) |
         (models.Contact.email.ilike(f"%{query}%"))

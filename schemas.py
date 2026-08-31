@@ -1,7 +1,12 @@
 from pydantic import BaseModel, Field
 from datetime import date
 from typing import Optional
+from pydantic import BaseModel, EmailStr
 
+class UserModel(BaseModel):
+    email: EmailStr
+    password: str
+    
 class ContactBase(BaseModel):
     first_name: str = Field(..., max_length=50)
     last_name: str = Field(..., max_length=50)

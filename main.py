@@ -6,10 +6,12 @@ import models, schemas, crud
 from database import engine, get_db
 from fastapi import FastAPI, Depends, HTTPException, Query, status
 from fastapi.security import OAuth2PasswordRequestForm
+from fastapi import APIRouter, Security
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from auth import verify_password, create_access_token, create_refresh_token, get_current_user
-
+import os
 models.Base.metadata.create_all(bind=engine)
-
+security = HTTPBearer()
 app = FastAPI(title="Contacts API")
 @app.get("/", include_in_schema=False)
 def root():
@@ -26,10 +28,10 @@ def signup(user: schemas.UserCreate, db: Session = Depends(get_db)):
     return crud.create_user(db=db, user=user)
 
 @app.post("/login", response_model=schemas.Token)
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    user = crud.get_user_by_email(db, email=form_data.username)
+def login(user_data: schemas.UserCreate, db: Session = Depends(get_db)):
+    user = crud.get_user_by_email(db, email=user_data.email)
     
-    if not user or not verify_password(form_data.password, user.password):
+    if not user or not verify_password(user_data.password, user.password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Невірний email або пароль",
@@ -38,6 +40,7 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     
     access_token = create_access_token(data={"sub": user.email})
     refresh_token = create_refresh_token(data={"sub": user.email})
+     
     
     return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"}
 
@@ -77,3 +80,27 @@ def delete_contact(contact_id: int, db: Session = Depends(get_db), current_user:
     if db_contact is None:
         raise HTTPException(status_code=404, detail="Контакт не знайдено")
     return db_contact
+
+@app.get("/refresh_token", response_model=schemas.Token)
+def refresh_token(credentials: HTTPAuthorizationCredentials = Security(security), db: Session = Depends(get_db)):
+    token = credentials.credentials
+    
+    try:
+        from jose import jwt
+        import auth 
+        
+        payload = jwt.decode(token, os.getenv("SECRET_KEY"), algorithms=["HS256"])
+        email = payload.get("sub")
+        if email is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    
+    user = crud.get_user_by_email(db, email=email)
+
+
+    new_access_token = create_access_token(data={"sub": user.email})
+    new_refresh_token = create_refresh_token(data={"sub": user.email})
+    
+    
+    return {"access_token": new_access_token, "refresh_token": new_refresh_token, "token_type": "bearer"}
